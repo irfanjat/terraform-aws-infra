@@ -4,8 +4,10 @@
 .terraform/
 .terraform.lock.hcl
 
-# tfvars has DB password — never commit
+# Sensitive/local variable files
 terraform.tfvars
+*.auto.tfvars
+backend.hcl
 
 # Crash logs
 crash.log
@@ -14,3 +16,8 @@ crash.*.log
 # Override files
 override.tf
 override.tf.json
+*_override.tf
+*_override.tf.json
+
+# Plan files
+*.tfplan

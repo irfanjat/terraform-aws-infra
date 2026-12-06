@@ -8,13 +8,7 @@ terraform {
     }
   }
 
-  backend "s3" {
-    bucket         = "irfan-terraform-state-785585536375"
-    key            = "aws-infra/terraform.tfstate"
-    region         = "us-east-1"
-    dynamodb_table = "terraform-state-lock"
-    encrypt        = true
-  }
+  backend "s3" {}
 }
 
 provider "aws" {
@@ -22,9 +16,9 @@ provider "aws" {
 
   default_tags {
     tags = {
-      Project     = "terraform-aws-infra"
-      ManagedBy   = "terraform"
-      Owner       = "irfan"
+      Project   = "terraform-aws-infra"
+      ManagedBy = "terraform"
+      Owner     = "irfan"
     }
   }
 }

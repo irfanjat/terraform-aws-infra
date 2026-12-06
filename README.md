@@ -1,271 +1,126 @@
 # terraform-aws-infra
 
-> A production-grade multi-tier AWS infrastructure provisioned entirely through reusable Terraform modules
-> Every resource — VPC, subnets, ALB, EC2 Auto Scaling, RDS PostgreSQL — is defined as code,
-> versioned in Git, and deployable from zero in under 10 minutes.
+Terraform configuration for a small multi-tier AWS stack built from reusable modules. The root module wires together a VPC, public/private subnets, an internet-facing ALB, an EC2 Auto Scaling Group, and a PostgreSQL RDS instance.
 
----
+## Overview
 
-## Live Infrastructure
+- **Status:** Terraform code in this repository; no live deployment claims are made here.
+- **Entry point:** root `main.tf` composes the `vpc`, `security_groups`, `alb`, `ec2`, and `rds` modules.
+- **Traffic path:** Internet -> ALB (HTTP :80) -> EC2 instances in public subnets -> RDS PostgreSQL in private subnets.
+- **State:** configured for an S3 backend (`backend "s3" {}`) with DynamoDB locking; supply backend settings at `terraform init` time.
 
-```
-curl http://irfan-infra-alb-2021315130.us-east-1.elb.amazonaws.com
-# <h1>Hello from ip-10-0-1-126.ec2.internal — Deployed by Terraform + GitOps</h1>
-```
+## Architecture
 
----
-
-## Architecture!
-
-```
-                        Internet
-                            │
-                            ▼
-                ┌─────────────────────┐
-                │  Application Load   │
-                │  Balancer (ALB)     │
-                │  port 80 · public   │
-                └──────────┬──────────┘
-                           │
-            ┌──────────────┴──────────────┐
-            ▼                             ▼
-  ┌──────────────────┐         ┌──────────────────┐
-  │  Public Subnet   │         │  Public Subnet   │
-  │  us-east-1a      │         │  us-east-1b      │
-  │  10.0.1.0/24     │         │  10.0.2.0/24     │
-  │                  │         │                  │
-  │  EC2 t3.micro    │         │  EC2 t3.micro    │
-  │  Auto Scaling    │         │  Auto Scaling    │
-  └────────┬─────────┘         └────────┬─────────┘
-           │                            │
-  ┌────────▼─────────┐         ┌────────▼─────────┐
-  │  Private Subnet  │         │  Private Subnet  │
-  │  us-east-1a      │         │  us-east-1b      │
-  │  10.0.3.0/24     │         │  10.0.4.0/24     │
-  │                  │         │                  │
-  │  RDS PostgreSQL  │◄────────│  RDS (standby)   │
-  │  db.t3.micro     │         │  Multi-AZ ready  │
-  └──────────────────┘         └──────────────────┘
-
-  Remote State: S3 bucket + DynamoDB locking
-  All resources tagged: Project, ManagedBy, Owner
+```mermaid
+flowchart TB
+  Internet((Internet)) --> ALB[Application Load Balancer\nHTTP :80 / public subnets]
+  subgraph VPC[VPC 10.0.0.0/16]
+    subgraph Public[Public subnets - 2 AZs]
+      ALB --> TG[Target Group / health check /]
+      TG --> ASG[Auto Scaling Group\n1-3 EC2 instances (Amazon Linux 2023 + httpd)]
+    end
+    subgraph Private[Private subnets - 2 AZs]
+      ASG --> RDS[(RDS PostgreSQL 15\nprivate, not publicly accessible)]
+    end
+    IGW[Internet Gateway] --- Public
+  end
 ```
 
----
+## Tech stack
 
-## What This Project Demonstrates
+- Terraform `>= 1.0` with AWS provider `~> 5.0`
+- AWS VPC, subnets, route tables, Internet Gateway
+- Application Load Balancer + target group + listener
+- EC2 launch template + Auto Scaling Group + CPU scaling policy/CloudWatch alarm
+- RDS PostgreSQL (`db.t3.micro` default, encrypted storage)
 
-- **Infrastructure as Code** — zero manual AWS console clicks, everything in `.tf` files
-- **Reusable modules** — each component (VPC, ALB, EC2, RDS) is an independent module with inputs/outputs
-- **Remote state** — Terraform state stored in S3 with DynamoDB locking, safe for team use
-- **Security layering** — ALB → EC2 → RDS traffic chain enforced through security groups, RDS unreachable from internet
-- **Auto Scaling** — EC2 instances scale from 1 to 3 based on CPU utilization (CloudWatch alarm at 70%)
-- **High availability** — resources spread across 2 availability zones
-- **Immutable infrastructure** — change the code, run apply, Terraform handles the diff
+## Repository structure
 
----
-
-## Module Structure
-
-```
-terraform-aws-infra/
-├── main.tf                      ← root — wires all modules together
-├── variables.tf                 ← all input variable definitions
-├── outputs.tf                   ← ALB DNS, RDS endpoint, subnet IDs
-├── versions.tf                  ← provider version locks + S3 backend
-├── terraform.tfvars             ← actual values (gitignored — never committed)
+```text
+.
+├── main.tf                 # Root module wiring
+├── variables.tf            # Input variables
+├── outputs.tf              # Stack outputs
+├── versions.tf             # Terraform/provider versions + S3 backend stub
+├── backend.hcl.example     # Example backend config (no real account/bucket)
+├── terraform.tfvars.example # Example variable values (no secrets)
 └── modules/
-    ├── vpc/                     ← VPC, subnets, IGW, route tables
-    │   ├── main.tf
-    │   ├── variables.tf
-    │   └── outputs.tf
-    ├── security_groups/         ← ALB SG, EC2 SG, RDS SG
-    │   ├── main.tf
-    │   ├── variables.tf
-    │   └── outputs.tf
-    ├── alb/                     ← ALB, target group, listener
-    │   ├── main.tf
-    │   ├── variables.tf
-    │   └── outputs.tf
-    ├── ec2/                     ← launch template, ASG, scaling policy
-    │   ├── main.tf
-    │   ├── variables.tf
-    │   └── outputs.tf
-    └── rds/                     ← PostgreSQL, subnet group
-        ├── main.tf
-        ├── variables.tf
-        └── outputs.tf
+    ├── vpc/                # VPC, public/private subnets, IGW, route tables
+    ├── security_groups/    # ALB/EC2/RDS security groups
+    ├── alb/                # ALB, target group, HTTP listener
+    ├── ec2/                # AMI lookup, launch template, ASG, scaling policy
+    └── rds/                # DB subnet group, PostgreSQL instance
 ```
 
----
+## Prerequisites
 
-## Resources Provisioned (24 total)
-
-| Module | Resources |
-|--------|-----------|
-| **vpc** | VPC, 2 public subnets, 2 private subnets, IGW, 2 route tables, 4 route table associations |
-| **security_groups** | ALB security group, EC2 security group, RDS security group |
-| **alb** | Application Load Balancer, target group, HTTP listener |
-| **ec2** | Launch template, Auto Scaling Group, scaling policy, CloudWatch alarm |
-| **rds** | DB subnet group, RDS PostgreSQL instance |
-| **backend** | S3 bucket (remote state), DynamoDB table (state locking) |
-
----
-
-## Security Design
-
-### Traffic flow — least privilege enforced
-```
-Internet → ALB SG (port 80 open)
-         → EC2 SG (only accepts from ALB SG — not the internet)
-         → RDS SG (only accepts port 5432 from EC2 SG — completely private)
-```
-
-No direct internet access to EC2 or RDS. The only public entry point is the ALB.
-
-### Key security settings
-- RDS `publicly_accessible = false` — unreachable from outside VPC
-- RDS `storage_encrypted = true` — data encrypted at rest
-- S3 state bucket `encryption = AES256` — state file encrypted
-- S3 state bucket versioning enabled — recover previous state if corrupted
-- `terraform.tfvars` gitignored — DB credentials never committed to Git
-- All resources tagged with `ManagedBy = terraform` for cost tracking
-
----
-
-## How to Deploy
-
-### Prerequisites
 - Terraform >= 1.0
-- AWS CLI configured (`aws configure`)
-- AWS account with IAM user permissions
+- AWS CLI configured with credentials that can create the resources in this stack
+- An S3 bucket and DynamoDB table for remote state/locking (or adjust the backend)
 
-### Step 1 — Create the remote state backend
+Required AWS credentials (do not commit them): `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and `AWS_REGION`/profile configuration as appropriate.
+
+## Deploy / run
+
+1. Create backend resources (example; use your own names/region):
+
 ```bash
-# Create S3 bucket for state
-aws s3api create-bucket \
-  --bucket your-terraform-state-bucket \
-  --region us-east-1
-
-# Enable versioning
-aws s3api put-bucket-versioning \
-  --bucket your-terraform-state-bucket \
-  --versioning-configuration Status=Enabled
-
-# Create DynamoDB lock table
+aws s3api create-bucket --bucket <your-state-bucket> --region us-east-1
+aws s3api put-bucket-versioning --bucket <your-state-bucket> --versioning-configuration Status=Enabled
 aws dynamodb create-table \
-  --table-name terraform-state-lock \
+  --table-name <your-lock-table> \
   --attribute-definitions AttributeName=LockID,AttributeType=S \
   --key-schema AttributeName=LockID,KeyType=HASH \
   --billing-mode PAY_PER_REQUEST \
   --region us-east-1
 ```
 
-### Step 2 — Configure variables
+2. Configure variables and backend:
+
 ```bash
-# Copy and edit tfvars (never commit this file)
 cp terraform.tfvars.example terraform.tfvars
-# Edit terraform.tfvars with your values
+cp backend.hcl.example backend.hcl
+# Edit terraform.tfvars (set db_password) and backend.hcl with your backend values
 ```
 
-### Step 3 — Deploy
+3. Initialize, review, and apply:
+
 ```bash
-terraform init
+terraform init -backend-config=backend.hcl
+terraform fmt -check -recursive
+terraform validate
 terraform plan
 terraform apply
 ```
 
-### Step 4 — Access your app
-```bash
-# Get the ALB DNS from outputs
-terraform output alb_dns_name
+4. Get the app endpoint:
 
-# Hit the app
-curl http://<alb_dns_name>
+```bash
+terraform output alb_dns_name
+curl http://$(terraform output -raw alb_dns_name)
 ```
 
-### Destroy (important — avoid costs)
+## Inputs and outputs
+
+Key inputs (see `variables.tf` / `terraform.tfvars.example`): `aws_region`, `project_name`, VPC/subnet CIDRs, AZs, `instance_type` (default `t2.micro`), ASG sizes, and RDS settings including required sensitive `db_password`.
+
+Outputs (`outputs.tf`): `vpc_id`, `public_subnet_ids`, `private_subnet_ids`, `alb_dns_name`, `asg_name`, `db_endpoint`, `db_name`.
+
+## Verification / testing
+
+- Static checks (no AWS changes): `terraform fmt -check -recursive` and `terraform validate` (after `terraform init`).
+- Runtime check (after apply): `curl` the `alb_dns_name` output; the EC2 user data serves a simple Apache `Hello from ...` page.
+- No automated test suite is included in this repository.
+
+## Operational notes / limitations
+
+- **Costs:** ALB, EC2, RDS, CloudWatch, S3, and DynamoDB can incur charges. Run `terraform destroy` when finished.
+- **Security:** RDS is private and not publicly accessible; EC2 only accepts HTTP from the ALB SG; RDS only accepts PostgreSQL from the EC2 SG. The ALB listener is HTTP (no TLS) and EC2 instances are in public subnets with public IPs as coded.
+- **State/secrets:** do not commit `terraform.tfvars`, `backend.hcl`, `.terraform/`, or state files (`.gitignore` covers these). The backend is intentionally partial to avoid hardcoding account-specific values.
+- **Area to verify before production use:** the root default `instance_type` is `t2.micro` while the example uses `t3.micro`; the RDS engine version is pinned in code (`15.7`) and may need updating for your region.
+
+## Cleanup
+
 ```bash
 terraform destroy
 ```
-
----
-
-## Variables
-
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `aws_region` | AWS region | `us-east-1` |
-| `project_name` | Prefix for all resource names | `irfan-infra` |
-| `vpc_cidr` | VPC CIDR block | `10.0.0.0/16` |
-| `instance_type` | EC2 instance type | `t3.micro` |
-| `asg_min_size` | Minimum EC2 instances | `1` |
-| `asg_max_size` | Maximum EC2 instances | `3` |
-| `asg_desired_capacity` | Desired EC2 instances | `2` |
-| `db_instance_class` | RDS instance class | `db.t3.micro` |
-| `db_name` | PostgreSQL database name | `irfandb` |
-| `db_username` | RDS master username | `irfanadmin` |
-| `db_password` | RDS master password | **required, sensitive** |
-
----
-
-## Outputs
-
-| Output | Description |
-|--------|-------------|
-| `alb_dns_name` | ALB DNS — open in browser to access the app |
-| `vpc_id` | VPC ID |
-| `public_subnet_ids` | List of public subnet IDs |
-| `private_subnet_ids` | List of private subnet IDs |
-| `asg_name` | Auto Scaling Group name |
-| `db_endpoint` | RDS connection endpoint |
-| `db_name` | Database name |
-
----
-
-## Key Engineering Decisions
-
-### Why separate modules for each component?
-Each module has its own `variables.tf`, `main.tf`, and `outputs.tf`. This means the VPC module can be reused in a completely different project with different CIDRs by just changing the inputs. Modules also make `terraform plan` output readable — you see `module.vpc.aws_subnet.public[0]` instead of a flat list of 24 resources.
-
-### Why S3 + DynamoDB for state?
-Local state (`terraform.tfstate`) is dangerous — one corrupted file and you lose track of your entire infrastructure. S3 remote state with DynamoDB locking means: (1) state is backed up and versioned, (2) two people cannot run `terraform apply` simultaneously and corrupt the state, (3) CI/CD pipelines can run Terraform safely.
-
-### Why private subnets for RDS?
-The RDS instance has `publicly_accessible = false` and sits in subnets with no route to the internet gateway. Even if the RDS security group was misconfigured, the network layer prevents any external access. Defense in depth — security at both the network and application layer.
-
-### Why `create_before_destroy` on EC2?
-```hcl
-lifecycle {
-  create_before_destroy = true
-}
-```
-When updating a launch template, Terraform creates the new resource before destroying the old one. Without this, there is a window where no instances exist and the ALB returns 502 errors.
-
----
-
-## What I Would Add Next
-
-- **HTTPS** — ACM certificate + ALB HTTPS listener on port 443
-- **Bastion host** — SSH access to EC2 without exposing port 22 to the internet
-- **RDS Multi-AZ** — automatic failover to standby in the second AZ
-- **CloudFront** — CDN in front of ALB for caching and DDoS protection
-- **GitHub Actions integration** — `terraform plan` on PRs, `terraform apply` on merge to main
-- **Terraform workspaces** — separate state for dev, staging, and production environments
-
----
-
-## Related Project
-
-This infrastructure is designed to host the application from
-[gitops-cicd-pipeline](https://github.com/irfanjat/gitops-cicd-pipeline) —
-where GitHub Actions builds Docker images and ArgoCD deploys them to Kubernetes.
-
----
-
-## Author
-
-**Irfan Ali** — CS student building production-grade DevOps infrastructure.
-
-[![GitHub](https://img.shields.io/badge/GitHub-irfanjat-181717?logo=github)](https://github.com/irfanjat)
-[![GitOps Pipeline](https://img.shields.io/badge/Related-GitOps_CI/CD_Pipeline-185FA5?logo=github)](https://github.com/irfanjat/gitops-cicd-pipeline)

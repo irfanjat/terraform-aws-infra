@@ -36,8 +36,8 @@ resource "aws_db_instance" "main" {
   multi_az = false
 
   # Safety — set to true in production
-  skip_final_snapshot       = true
-  deletion_protection       = false
+  skip_final_snapshot = true
+  deletion_protection = false
 
   tags = {
     Name = "${var.project_name}-postgres"
